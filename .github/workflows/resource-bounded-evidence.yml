@@ -1,0 +1,227 @@
+name: Resource-bounded evidence
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  cpp-windows:
+    name: Observatory Debug and Release
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: openai/NavierStokesAndEuler
+          ref: f9e8bc5b38b6e212696e8a30e3e91517af887bbd
+          path: artifact
+      - name: Install yaml-cpp
+        run: vcpkg install yaml-cpp:x64-windows
+      - name: Configure
+        shell: pwsh
+        run: cmake -S . -B build -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" -DVCPKG_TARGET_TRIPLET=x64-windows
+      - name: Build Debug and Release
+        id: builds
+        continue-on-error: true
+        run: |
+          New-Item -ItemType Directory -Force build | Out-Null
+          cmake --build build --config Debug --parallel 2 2>&1 | Tee-Object build\build-debug.log
+          $debug = $LASTEXITCODE
+          Set-Content build\build-debug.exit-code $debug
+          cmake --build build --config Release --parallel 2 2>&1 | Tee-Object build\build-release.log
+          $release = $LASTEXITCODE
+          Set-Content build\build-release.exit-code $release
+          if ($debug -ne 0 -or $release -ne 0) { exit 1 }
+      - name: Test Debug and Release
+        id: tests
+        continue-on-error: true
+        run: |
+          ctest --test-dir build -C Debug --output-on-failure 2>&1 | Tee-Object build\ctest-debug.log
+          $debug = $LASTEXITCODE
+          Set-Content build\ctest-debug.exit-code $debug
+          ctest --test-dir build -C Release --output-on-failure 2>&1 | Tee-Object build\ctest-release.log
+          $release = $LASTEXITCODE
+          Set-Content build\ctest-release.exit-code $release
+          if ($debug -ne 0 -or $release -ne 0) { exit 1 }
+      - name: Unified report tests
+        id: report_tests
+        if: always()
+        continue-on-error: true
+        run: python tests/unified_report_test.py
+      - name: Collect artifact metadata and provenance
+        id: metadata
+        if: always()
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          .\build\Release\proof-observatory.exe verify artifact --mode metadata --report build\metadata.json 2>&1 | Tee-Object build\metadata.log
+          $rc = $LASTEXITCODE
+          Set-Content build\metadata.exit-code $rc
+          exit $rc
+      - name: Structural artifact report
+        id: structural
+        if: always()
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          .\build\Release\proof-observatory.exe verify artifact --mode structural --report build\structural.json 2>&1 | Tee-Object build\structural.log
+          $rc = $LASTEXITCODE
+          Set-Content build\structural.exit-code $rc
+          exit $rc
+      - name: Run deterministic simulation and restart check
+        id: simulation
+        if: always()
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $exe = ".\build\Release\proof-observatory.exe"
+          & $exe simulate build\ns-continuous --nx 32 --ny 32 --steps 40 --output-every 10 --checkpoint-every 10 2>&1 | Tee-Object build\simulate-continuous.log
+          $continuous = $LASTEXITCODE
+          Set-Content build\simulate-continuous.exit-code $continuous
+          & $exe simulate build\ns-restart --nx 32 --ny 32 --steps 40 --output-every 10 --checkpoint-every 10 --stop-after 20 2>&1 | Tee-Object build\simulate-checkpoint.log
+          $checkpoint = $LASTEXITCODE
+          Set-Content build\simulate-checkpoint.exit-code $checkpoint
+          & $exe simulate build\ns-restart --nx 32 --ny 32 --steps 40 --output-every 10 --checkpoint-every 10 --restart build\ns-restart\checkpoint.json 2>&1 | Tee-Object build\simulate-resume.log
+          $resume = $LASTEXITCODE
+          Set-Content build\simulate-resume.exit-code $resume
+          if ($continuous -ne 0 -or $checkpoint -ne 0 -or $resume -ne 0) { exit 1 }
+          if ((Get-FileHash build\ns-continuous\diagnostics.csv).Hash -ne (Get-FileHash build\ns-restart\diagnostics.csv).Hash) { throw 'Restart diagnostics differ from continuous run' }
+      - name: Record C++ stage status
+        if: always()
+        shell: pwsh
+        run: |
+          $testOutcome = '${{ steps.tests.outcome }}'
+          $reportOutcome = '${{ steps.report_tests.outcome }}'
+          $buildOutcome = '${{ steps.builds.outcome }}'
+          $metadataOutcome = '${{ steps.metadata.outcome }}'
+          $structuralOutcome = '${{ steps.structural.outcome }}'
+          $simulationOutcome = '${{ steps.simulation.outcome }}'
+          $ok = @($testOutcome,$reportOutcome,$buildOutcome,$metadataOutcome,$structuralOutcome,$simulationOutcome) -notcontains 'failure'
+          @{status=$(if ($ok) {'PASS'} else {'FAIL'}); build_outcome=$buildOutcome; test_outcome=$testOutcome; report_test_outcome=$reportOutcome; metadata_outcome=$metadataOutcome; structural_outcome=$structuralOutcome; simulation_outcome=$simulationOutcome} | ConvertTo-Json -Depth 3 | Set-Content build\cpp-stage.json
+      - name: Upload C++ evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cpp-and-numerical-evidence
+          path: |
+            build/cpp-stage.json
+            build/metadata.json
+            build/structural.json
+            build/Testing/Temporary/LastTest.log
+            build/*.log
+            build/*.exit-code
+            build/ns-continuous/
+            build/ns-restart/
+          if-no-files-found: ignore
+          retention-days: 30
+      - name: Fail job if tests failed
+        if: always()
+        shell: pwsh
+        run: |
+          if ('${{ steps.builds.outcome }}' -ne 'success' -or '${{ steps.tests.outcome }}' -ne 'success' -or '${{ steps.report_tests.outcome }}' -ne 'success' -or '${{ steps.metadata.outcome }}' -ne 'success' -or '${{ steps.structural.outcome }}' -ne 'success' -or '${{ steps.simulation.outcome }}' -ne 'success') { exit 1 }
+
+  standalone-navier-stokes:
+    name: Standalone Navier-Stokes certificate kernel replay
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: mary-octavia/navier-stokes-proof
+          ref: 3b01518b6e33ab99b36a582219aa5c605be5268a
+          lfs: true
+          path: verifier
+      - name: Install pinned Lean toolchain
+        shell: bash
+        run: |
+          curl --proto '=https' --tlsv1.2 -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain leanprover/lean4:v4.34.0-rc2
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+          "$HOME/.elan/bin/lean" --version
+      - name: Validate verifier source and certificate pins
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git -C verifier rev-parse HEAD)" = 3b01518b6e33ab99b36a582219aa5c605be5268a
+          python3 - <<'PY'
+          import hashlib, json
+          from pathlib import Path
+          root=Path('verifier/navier-stokes-standalone')
+          m=json.loads((root/'manifest.json').read_text())
+          assert m['source']['commit']=='f9e8bc5b38b6e212696e8a30e3e91517af887bbd'
+          assert m['lean_toolchain']=='leanprover/lean4:v4.34.0-rc2'
+          assert m['mathlib_commit_at_export']=='85e3a25e006c35636f0e53b0e9296caca2685bc0'
+          assert m['comparator_commit']=='19e111e2141cf333c7daff0f64c5f24acc91dd2e'
+          for entry in m['certificates'].values():
+              p=root/entry['file']; assert p.is_file(), f'missing {p}'
+              assert hashlib.sha256(p.read_bytes()).hexdigest()==entry['sha256'], f'hash mismatch: {p}'
+          print('Verifier revision, artifact pins and certificate SHA-256 values match.')
+          PY
+      - name: Run standalone verifier (not Comparator)
+        id: verifier
+        continue-on-error: true
+        shell: bash
+        run: |
+          set +e
+          python3 verifier/navier-stokes-standalone/verify.py 2>&1 | tee standalone-ns.log
+          rc=${PIPESTATUS[0]}
+          echo "$rc" > standalone-ns.exit-code
+          exit "$rc"
+      - name: Upload standalone evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: standalone-ns-evidence
+          path: |
+            standalone-ns.log
+            standalone-ns.exit-code
+            verifier/navier-stokes-standalone/manifest.json
+            verifier/navier-stokes-standalone/certificates/*.gz
+          if-no-files-found: warn
+          retention-days: 90
+      - name: Fail job if certificate verification failed
+        if: always()
+        shell: bash
+        run: test '${{ steps.verifier.outcome }}' = success
+
+  unified-report:
+    name: Assemble honest unified report
+    if: always()
+    needs: [cpp-windows, standalone-navier-stokes]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: '*-evidence'
+          path: evidence-input
+          merge-multiple: true
+          if-no-artifact-found: warn
+      - name: Build unified report
+        shell: bash
+        run: |
+          rc=-1
+          test -f evidence-input/standalone-ns.exit-code && rc=$(cat evidence-input/standalone-ns.exit-code)
+          python3 scripts/build_unified_report.py \
+            --output evidence/unified-report.json \
+            --standalone-root evidence-input/verifier/navier-stokes-standalone \
+            --standalone-log evidence-input/standalone-ns.log \
+            --standalone-exit "$rc" \
+            --provenance-report evidence-input/metadata.json \
+            --cpp-report evidence-input/cpp-stage.json \
+            --structural-report evidence-input/structural.json \
+            --numerical-report evidence-input/ns-continuous/run.json \
+            --restart-report evidence-input/ns-restart/run.json \
+            --numerical-diagnostics evidence-input/ns-continuous/diagnostics.csv \
+            --restart-diagnostics evidence-input/ns-restart/diagnostics.csv
+      - name: Upload unified report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: unified-evidence-report
+          path: evidence/unified-report.json
+          if-no-files-found: warn
+          retention-days: 90

@@ -17,6 +17,7 @@ add_executable(proof-observatory
     src/inspector.cpp
     src/process.cpp
     src/formalization_parser.cpp
+    src/evidence_graph.cpp
     src/lean_indexer.cpp
     src/snapshot.cpp
     src/verification.cpp
@@ -51,6 +52,11 @@ target_link_libraries(formalization_parser_test
 )
 
 add_test(NAME formalization_parser_test COMMAND formalization_parser_test)
+
+add_executable(evidence_graph_test tests/evidence_graph_test.cpp src/evidence_graph.cpp)
+target_include_directories(evidence_graph_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+target_link_libraries(evidence_graph_test PRIVATE yaml-cpp::yaml-cpp)
+add_test(NAME evidence_graph_test COMMAND evidence_graph_test)
 
 add_executable(process_runner_test
     tests/process_runner_test.cpp

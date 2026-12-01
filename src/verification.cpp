@@ -2,6 +2,7 @@
 
 #include "artifact_stage.hpp"
 #include "comparator_environment.hpp"
+#include "evidence_graph.hpp"
 #include "formalization.hpp"
 #include "lean_indexer.hpp"
 #include "process.hpp"
@@ -89,12 +90,18 @@ struct CommandEvidence
     long long elapsed_ms = 0;
 };
 
-CommandEvidence execute(const std::string& command, const fs::path& root)
+CommandEvidence execute(const std::string& command, const fs::path& root,
+                       std::chrono::milliseconds timeout = std::chrono::minutes(30))
 {
     CommandEvidence evidence;
     evidence.command = command;
     const auto started = std::chrono::steady_clock::now();
-    evidence.result = run_command(command, root.string());
+    try { evidence.result = run_command(command, root.string(), timeout); }
+    catch (const std::exception& error)
+    {
+        evidence.result.exit_code = -1;
+        evidence.result.error_output = error.what();
+    }
     evidence.elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::steady_clock::now() - started).count();
     return evidence;
@@ -125,12 +132,13 @@ void write_report(const fs::path& report_path, const fs::path& root, const Verif
                   const std::string& repository_url, const std::string& file_hashes,
                   const std::string& started_at, const std::string& environment,
                   const std::vector<CommandEvidence>& commands,
-                  int action_exit, const LeanIndex* index, const Formalization* formalization)
+                  int action_exit, const LeanIndex* index, const Formalization* formalization,
+                  const EvidenceGraph* evidence_graph)
 {
     const std::string comparator_failure = comparator_failure_from_commands(commands);
     std::ofstream out(report_path, std::ios::binary);
     if (!out) throw std::runtime_error("Cannot create verification report: " + report_path.string());
-    out << "{\n  \"schema\": \"proof-observatory.verification.v2\",\n"
+    out << "{\n  \"schema\": \"proof-observatory.verification.v3\",\n"
         << "  \"started_at_utc\": " << json(started_at) << ",\n"
         << "  \"mode\": " << json(options.mode) << ",\n"
         << "  \"report_path\": " << json(fs::absolute(report_path).string()) << ",\n"
@@ -143,15 +151,19 @@ void write_report(const fs::path& report_path, const fs::path& root, const Verif
         << "  \"comparator_status\": " << (options.mode == "comparator" ? json(comparator_status_for_exit(action_exit)) : "null") << ",\n"
         << "  \"comparator_failure_class\": " << (options.mode == "comparator" ? json(comparator_failure) : "null") << ",\n"
         << "  \"comparator_export_cache_status\": " << (options.mode == "comparator" ? json("unsupported_by_pinned_comparator") : "null") << ",\n"
+        << "  \"run_status\": " << json(action_exit == 0 ? "PASS" : "FAIL") << ",\n"
         << "  \"interpretation\": \"Compilation establishes Lean acceptance of the checked inputs under this environment; it does not independently establish mathematical correctness. Comparator results are evidence from the named Comparator configuration only.\",\n"
         << "  \"artifact\": {\n    \"root\": " << json(root.string()) << ",\n"
         << "    \"repository_identity\": " << json(repository_url.empty() ? "unavailable" : repository_url) << ",\n"
         << "    \"git_commit\": " << json(commit) << ",\n"
         << "    \"git_status_porcelain\": " << json(status) << ",\n"
         << "    \"git_clean\": " << (status.empty() && !commit.empty() ? "true" : "false") << ",\n"
+        << "    \"git_identity\": " << json(commands.size() > 4 ? commands[4].result.output : "unavailable") << ",\n"
+        << "    \"dependency_revisions\": " << json(commands.size() > 5 ? commands[5].result.output : "unavailable") << ",\n"
         << "    \"lean_toolchain_pin\": " << (toolchain.empty() ? "null" : json(toolchain)) << ",\n"
         << "    \"tracked_file_sha256_manifest\": " << (file_hashes.empty() ? "null" : json(file_hashes)) << "\n  },\n"
-        << "  \"environment\": " << json(environment) << ",\n"
+        << "  \"environment\": {\"description\": " << json(environment)
+        << ", \"runtime\": " << json(commands.size() > 6 ? commands[6].result.output : "unavailable") << "},\n"
         << "  \"target\": " << (options.target.empty() ? "null" : json(options.target)) << ",\n"
         << "  \"commands\": [";
     for (std::size_t i = 0; i < commands.size(); ++i)
@@ -167,13 +179,73 @@ void write_report(const fs::path& report_path, const fs::path& root, const Verif
     }
     if (!commands.empty()) out << '\n';
     out << "  ],\n  \"action_exit_code\": " << action_exit << ",\n"
+        << "  \"claims\": [";
+    if (formalization)
+    {
+        for (std::size_t i = 0; i < formalization->main_results.size(); ++i)
+        {
+            const auto& claim = formalization->main_results[i];
+            if (i) out << ',';
+            out << "{\"id\":" << json("formalization.main_results." + std::to_string(i))
+                << ",\"description\":" << json(claim.description) << ",\"declaration\":" << json(claim.declaration)
+                << ",\"file\":" << json(claim.file.generic_string()) << ",\"metadata_sorry_count\":" << claim.sorry_count
+                << ",\"metadata_axioms\":[";
+            for (std::size_t j = 0; j < claim.axioms.size(); ++j) { if (j) out << ','; out << json(claim.axioms[j]); }
+            out << "],\"evidence_class\":\"formalization_yaml_metadata\"}";
+        }
+    }
+    out << "],\n  \"alignments\": [";
+    if (formalization)
+    {
+        for (std::size_t i = 0; i < formalization->alignments.size(); ++i)
+        {
+            const auto& item = formalization->alignments[i];
+            if (i) out << ',';
+            out << "{\"source_statement\":" << json(item.source) << ",\"lean_declaration\":" << json(item.lean)
+                << ",\"module\":" << json(item.module) << ",\"status\":" << json(item.status)
+                << ",\"evidence_class\":\"authoritative_alignment_metadata\"}";
+        }
+    }
+    out << "],\n  \"evidence_status\": {\"metadata\":\"observed\",\"structural\":"
+        << json(index ? "PASS" : "NOT_RUN") << ",\"lean\":"
+        << json(options.mode == "file" || options.mode == "module" || options.mode == "full" ?
+                (action_exit == 0 ? "PASS" : "FAIL") : "NOT_RUN")
+        << ",\"comparator\":" << json(options.mode == "comparator" ?
+                (action_exit == 0 ? "PASS" : "FAIL") : "NOT_RUN")
+        << ",\"numerical\":\"NOT_INCLUDED_IN_THIS_VERIFICATION_RUN\"},\n"
         << "  \"produced_outputs\": [" << json(fs::absolute(report_path).string()) << "],\n"
         << "  \"checked_scope\": " << json(options.mode == "full" ? "all Lake default targets" :
               options.mode == "module" || options.mode == "file" ? "one Lean source file; imports resolved by the pinned Lake environment" :
               options.mode == "structural" ? "source-text structural index; no Lean compilation performed" :
               options.mode == "comparator" ? "Comparator configurations present in ComparatorChallenges" :
               options.mode == "comparator-preflight" ? "WSL Comparator helper resolution and Lake LEAN_PATH" : "repository metadata only") << ",\n"
-        << "  \"limitations\": [\"Numerical simulation is not proof evidence.\", \"Lexical dependency candidates are not elaborated Lean dependencies.\"]";
+        << "  \"limitations\": [\"Numerical simulation is not proof evidence.\", \"Lexical dependency candidates are not elaborated Lean dependencies.\"],\n"
+        << "  \"evidence_graph\": {\"manifest\": " << json(evidence_graph ? "observatory-evidence.yaml" : "not_provided")
+        << ", \"status\": " << json(evidence_graph ? "loaded" : "NOT_PROVIDED") << ", \"nodes\": [";
+    if (evidence_graph)
+    {
+        for (std::size_t i = 0; i < evidence_graph->nodes.size(); ++i)
+        {
+            const auto& node = evidence_graph->nodes[i];
+            if (i) out << ',';
+            out << "{\"id\":" << json(node.id) << ",\"kind\":" << json(node.kind)
+                << ",\"title\":" << json(node.title) << ",\"description\":" << json(node.description)
+                << ",\"uri\":" << json(node.uri) << ",\"declaration\":" << json(node.declaration)
+                << ",\"status\":" << json(node.status) << '}';
+        }
+    }
+    out << "], \"edges\": [";
+    if (evidence_graph)
+    {
+        for (std::size_t i = 0; i < evidence_graph->edges.size(); ++i)
+        {
+            const auto& edge = evidence_graph->edges[i];
+            if (i) out << ',';
+            out << "{\"from\":" << json(edge.from) << ",\"relation\":" << json(edge.relation)
+                << ",\"to\":" << json(edge.to) << '}';
+        }
+    }
+    out << "]}";
     if (index)
     {
         out << ",\n  \"structural\": {\"evidence_level\": \"lexical_heuristic\", \"lean_files\": " << index->files.size()
@@ -220,9 +292,10 @@ int run_verification(const fs::path& artifact_root, const VerificationOptions& o
         throw std::runtime_error("No lakefile.toml found in artifact: " + root.string());
 
     std::vector<CommandEvidence> commands;
-    const auto run = [&](const std::string& command) -> const CommandEvidence& {
+    const auto run = [&](const std::string& command,
+                         std::chrono::milliseconds timeout = std::chrono::minutes(30)) -> const CommandEvidence& {
         std::cerr << "[verify] running: " << command << '\n';
-        commands.push_back(execute(command, root));
+        commands.push_back(execute(command, root, timeout));
         std::cerr << "[verify] finished: exit=" << commands.back().result.exit_code
                   << " timeout=" << (commands.back().result.timed_out ? "yes" : "no")
                   << " elapsed_ms=" << commands.back().elapsed_ms << '\n';
@@ -237,11 +310,20 @@ int run_verification(const fs::path& artifact_root, const VerificationOptions& o
     const auto& remote = run("git remote get-url origin");
     std::string repository_url = remote.result.exit_code == 0 ? remote.result.output : "";
     while (!repository_url.empty() && (repository_url.back() == '\n' || repository_url.back() == '\r')) repository_url.pop_back();
-    const auto& hashes = run("git ls-files -z | xargs -0 -r sha256sum");
+    const auto& identity = run(is_wsl_unc_path(root) ? "git config user.name && git config user.email" : "git config user.name & git config user.email", std::chrono::seconds(10));
+    (void)identity;
+    const auto& dependencies = run("git submodule status", std::chrono::seconds(10));
+    (void)dependencies;
+    const auto& hashes = run(is_wsl_unc_path(root) ? "git ls-files -z | xargs -0 -r sha256sum" :
+        "powershell -NoProfile -Command \"git ls-files | ForEach-Object { (Get-FileHash -Algorithm SHA256 $_).Hash + '  ' + $_ }\"");
     const std::string file_hashes = hashes.result.exit_code == 0 ? hashes.result.output : "";
     std::string toolchain = read_file(root / "lean-toolchain");
     while (!toolchain.empty() && (toolchain.back() == '\n' || toolchain.back() == '\r')) toolchain.pop_back();
-    const auto& environment_result = run("uname -srm && lean --version && lake --version");
+    const auto& runtime = run(is_wsl_unc_path(root) ?
+        "printf 'host='; uname -srm; printf 'lean='; command -v lean; lean --version; printf 'lake='; command -v lake; lake --version" :
+        "cmd /c ver & where.exe lean & lean --version & where.exe lake & lake --version", std::chrono::seconds(12));
+    (void)runtime;
+    const auto& environment_result = run(is_wsl_unc_path(root) ? "cat lean-toolchain; test -f lake-manifest.json && sha256sum lake-manifest.json" : "type lean-toolchain & if exist lake-manifest.json certutil -hashfile lake-manifest.json SHA256", std::chrono::seconds(10));
     const std::string environment = environment_result.result.output;
 
     int action_exit = 0;
@@ -249,6 +331,18 @@ int run_verification(const fs::path& artifact_root, const VerificationOptions& o
     Formalization formalization;
     bool has_index = false;
     bool has_formalization = false;
+    EvidenceGraph evidence_graph;
+    bool has_evidence_graph = false;
+    if (fs::exists(root / "formalization.yaml"))
+    {
+        formalization = parse_formalization(root / "formalization.yaml");
+        has_formalization = true;
+    }
+    if (fs::exists(root / "observatory-evidence.yaml"))
+    {
+        evidence_graph = parse_evidence_graph(root / "observatory-evidence.yaml");
+        has_evidence_graph = true;
+    }
     if (options.mode == "structural")
     {
         std::cerr << "[verify] structural: beginning artifact staging\n";
@@ -257,7 +351,7 @@ int run_verification(const fs::path& artifact_root, const VerificationOptions& o
         index = build_lean_index(staged.root);
         std::cerr << "[verify] structural: source index complete\n";
         const auto metadata = staged.root / "formalization.yaml";
-        if (fs::exists(metadata)) { formalization = parse_formalization(metadata); has_formalization = true; }
+        if (fs::exists(metadata) && !has_formalization) { formalization = parse_formalization(metadata); has_formalization = true; }
         has_index = true;
     }
     else if (options.mode == "full") action_exit = run("lake build").result.exit_code;
@@ -318,7 +412,8 @@ int run_verification(const fs::path& artifact_root, const VerificationOptions& o
 
     write_report(options.report_path, root, options, commit, status, toolchain, repository_url,
                  file_hashes, started_at, environment, commands,
-                 action_exit, has_index ? &index : nullptr, has_formalization ? &formalization : nullptr);
+                 action_exit, has_index ? &index : nullptr, has_formalization ? &formalization : nullptr,
+                 has_evidence_graph ? &evidence_graph : nullptr);
     std::cout << "Verification mode " << options.mode << " completed (exit " << action_exit << ").\n"
               << "Report: " << fs::absolute(options.report_path).string() << '\n';
     if (action_exit != 0) return 3;

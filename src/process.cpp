@@ -136,6 +136,25 @@ ProcessResult run_process(const std::vector<std::wstring>& arguments,
                                  std::to_string(GetLastError()));
 
     WinHandle process_handle(process.hProcess), thread_handle(process.hThread);
+    // Keep the shell and every descendant in one killable lifetime. Lake and
+    // WSL launch helper processes; terminating only cmd.exe leaves children
+    // holding the output pipes open and can hang the reader joins forever.
+    WinHandle job(CreateJobObjectW(nullptr, nullptr));
+    if (!job.get())
+    {
+        TerminateProcess(process_handle.get(), 1);
+        WaitForSingleObject(process_handle.get(), INFINITE);
+        throw std::runtime_error("Failed to create subprocess job (Windows error " +
+                                 std::to_string(GetLastError()) + ")");
+    }
+    if (!AssignProcessToJobObject(job.get(), process_handle.get()))
+    {
+        const DWORD error = GetLastError();
+        TerminateProcess(process_handle.get(), 1);
+        WaitForSingleObject(process_handle.get(), INFINITE);
+        throw std::runtime_error("Failed to assign subprocess to job (Windows error " +
+                                 std::to_string(error) + ")");
+    }
     out_write = WinHandle{};
     err_write = WinHandle{};
     ProcessResult result;
@@ -148,7 +167,7 @@ ProcessResult run_process(const std::vector<std::wstring>& arguments,
     if (wait_result == WAIT_TIMEOUT)
     {
         result.timed_out = true;
-        TerminateProcess(process_handle.get(), ERROR_TIMEOUT);
+        TerminateJobObject(job.get(), ERROR_TIMEOUT);
         wait_result = WaitForSingleObject(process_handle.get(), INFINITE);
     }
     if (wait_result != WAIT_OBJECT_0)

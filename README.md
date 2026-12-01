@@ -127,3 +127,29 @@ in vorticity–streamfunction form. It writes `run.json`, `diagnostics.csv`, VTK
 fields, and SVG vorticity frames. These are numerical experiments, not proofs;
 large vorticity or numerical instability does not establish mathematical
 singularity or blow-up.
+
+## Resource-bounded evidence workflow
+
+The `Resource-bounded evidence` GitHub Actions workflow builds and tests Debug
+and Release on Windows, exercises a deterministic simulation and checkpoint
+restart, and replays Mary Octavia's pinned standalone Navier–Stokes
+certificates on `ubuntu-24.04` with Lean 4.34.0-rc2. The standalone replay is
+kernel certificate verification for the two named Navier–Stokes theorems; it
+does not build the original Mathlib project or run Comparator. Euler has no
+standalone certificate bundle in that pinned verifier. Full Lake and
+Comparator runs remain separate observations and are not inferred from the
+standalone replay.
+
+The workflow uploads stage evidence and assembles
+`proof-observatory.unified-evidence.v1`. Statuses preserve the evidence type:
+structural analysis, metadata/provenance, Lean compilation, standalone kernel
+replay, Comparator, and numerical experiments are reported separately.
+Unavailable stages remain `NOT_RUN` (with the resource limit stated for full
+Lake and Comparator); a failed stage remains failed. Numerical restart
+equivalence compares the continuous and resumed diagnostics by SHA-256.
+
+To assemble a report from locally recorded stages, use
+`scripts/build_unified_report.py` and pass the stage report paths. It never
+executes or upgrades a verifier and requires the standalone verifier log,
+successful exit code, pinned source commit, and pinned certificate hashes
+before it can report `PASS_STANDALONE_KERNEL`.
