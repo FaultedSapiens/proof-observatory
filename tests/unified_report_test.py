@@ -38,6 +38,9 @@ class UnifiedReportTest(unittest.TestCase):
             self.assertEqual(report_module.status_from_verifier(verified_log, 0, standalone, expected_hashes), "PASS_STANDALONE_KERNEL")
             self.assertEqual(report_module.status_from_verifier("exit zero without checker output", 0, standalone, expected_hashes), "INCOMPLETE_LOG_EVIDENCE")
             self.assertEqual(report_module.status_from_verifier("", -1, standalone, expected_hashes), "NOT_RUN")
+            self.assertEqual(report_module.status_from_verifier("", 124, standalone, expected_hashes), "TIMEOUT")
+            self.assertEqual(report_module.status_from_verifier("", 130, standalone, expected_hashes), "INTERRUPTED")
+            self.assertEqual(report_module.status_from_verifier("", 127, standalone, expected_hashes), "UNAVAILABLE")
             log = root / "verify.log"
             log.write_text("\n")
             out = root / "report.json"
@@ -86,6 +89,23 @@ class UnifiedReportTest(unittest.TestCase):
                             "--standalone-log", str(log), "--standalone-exit", "0"], check=True, capture_output=True)
             report = json.loads(out.read_text())
             self.assertEqual(report["verification"]["navier_stokes_standalone_certificates"]["status"], "FAIL_CERTIFICATE_HASH")
+
+    def test_targeted_and_axiom_stage_statuses_remain_distinct(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "target-a.json").write_text(json.dumps({"run_status": "UNAVAILABLE", "target": "A.lean"}))
+            (root / "target-b.json").write_text(json.dumps({"run_status": "FAIL", "target": "B.lean"}))
+            (root / "axioms.json").write_text(json.dumps({"run_status": "TIMEOUT", "mode": "axioms"}))
+            out = root / "unified.json"
+            subprocess.run([sys.executable, str(SCRIPT), "--output", str(out),
+                            "--targeted-lean-report", str(root / "target-a.json"),
+                            "--targeted-lean-report", str(root / "target-b.json"),
+                            "--axioms-report", str(root / "axioms.json")],
+                           check=True, capture_output=True)
+            report = json.loads(out.read_text())
+            self.assertEqual([x["status"] for x in report["verification"]["targeted_lean"]],
+                             ["UNAVAILABLE", "FAIL"])
+            self.assertEqual(report["verification"]["theorem_axiom_audit"][0]["status"], "TIMEOUT")
 
 if __name__ == "__main__":
     unittest.main()

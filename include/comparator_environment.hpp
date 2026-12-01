@@ -86,12 +86,19 @@ resolve_lean4export() {
       return 126
     fi
   else
-    candidate="$(find "$HOME" -type f -path '*/.lake/build/bin/lean4export' -perm -u+x -print 2>/dev/null | while IFS= read -r found; do
-      if lean4export_revision_for "$found"; then
-        printf '%s\n' "$(readlink -f "$found")"
-        break
-      fi
-    done)"
+    # Search only conventional source roots to keep preflight bounded. Walking
+    # every cache and dataset under HOME caused minute-long stalls on WSL.
+    local search_root
+    for search_root in "$HOME/proof-tools" "$HOME/projects" "$HOME/src"; do
+      [ -d "$search_root" ] || continue
+      candidate="$(find "$search_root" -maxdepth 7 \( -name .git -o -name node_modules -o -name .cache \) -prune -o -type f -path '*/.lake/build/bin/lean4export' -perm -u+x -print 2>/dev/null | while IFS= read -r found; do
+          if lean4export_revision_for "$found"; then
+            printf '%s\n' "$(readlink -f "$found")"
+            break
+          fi
+        done)"
+      [ -n "$candidate" ] && break
+    done
   fi
   if [ -z "$candidate" ]; then
     printf 'COMPARATOR_ENVIRONMENT_ERROR: pinned lean4export revision %s was not found on PATH or under the WSL home directory.\n' \

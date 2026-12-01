@@ -24,3 +24,5 @@ CTestTestfile.cmake
 
 *.log
 *.tmp
+__pycache__/
+*.py[cod]

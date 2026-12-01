@@ -24,3 +24,27 @@ jobs:
         run: cmake --build build --config ${{ matrix.configuration }} --parallel 2
       - name: Test
         run: ctest --test-dir build -C ${{ matrix.configuration }} --output-on-failure
+      - name: Exercise interactive workbench
+        run: python tests/visualize_integration_test.py build/${{ matrix.configuration }}/proof-observatory.exe
+
+  linux-build-test:
+    name: Linux Debug and Release
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install C++ dependency
+        run: sudo apt-get update && sudo apt-get install -y cmake ninja-build libyaml-cpp-dev
+      - name: Configure, build, and test Debug
+        run: |
+          cmake -S . -B build/linux-debug -G Ninja -DCMAKE_BUILD_TYPE=Debug
+          cmake --build build/linux-debug --parallel 2
+          ctest --test-dir build/linux-debug --output-on-failure
+          python3 tests/visualize_integration_test.py build/linux-debug/proof-observatory
+      - name: Configure, build, and test Release
+        run: |
+          cmake -S . -B build/linux-release -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build/linux-release --parallel 2
+          ctest --test-dir build/linux-release --output-on-failure
+          python3 tests/visualize_integration_test.py build/linux-release/proof-observatory
+      - name: Test report integrity
+        run: python3 tests/unified_report_test.py

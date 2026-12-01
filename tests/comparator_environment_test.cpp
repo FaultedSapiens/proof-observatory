@@ -13,6 +13,9 @@ int main()
     assert(setup.find("dirname \"$COMPARATOR_LEAN4EXPORT\"") != std::string::npos);
     assert(setup.find("export PATH") != std::string::npos);
     assert(setup.find("export COMPARATOR_LANDRUN COMPARATOR_LEAN4EXPORT") != std::string::npos);
+    assert(setup.find("-maxdepth 7") != std::string::npos);
+    assert(setup.find("$HOME/proof-tools") != std::string::npos);
+    assert(setup.find("find \"$HOME\" -type f") == std::string::npos);
     assert(setup.find("/home/") == std::string::npos);
     assert(setup.find("C:\\") == std::string::npos);
 

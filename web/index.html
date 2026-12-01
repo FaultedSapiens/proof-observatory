@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Proof Observatory</title>
+  <link rel="stylesheet" href="/assets/style.css">
+  <script defer src="/assets/app.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div><div class="eyebrow">LOCAL RESEARCH WORKBENCH</div><h1>Proof Observatory</h1></div>
+    <div class="connection"><span class="pulse"></span><span id="connection">Connecting to local project…</span></div>
+  </header>
+  <nav class="tabs" aria-label="Workbench sections">
+    <a href="#overview">Overview</a><a href="#lean">Lean browser</a><a href="#evidence">Claims & evidence</a>
+    <a href="#verification">Verification</a><a href="#numerical">Numerical lab</a><a href="#history">Run history</a>
+  </nav>
+  <main>
+    <section id="overview" class="hero-grid">
+      <div class="panel project-card">
+        <div class="eyebrow">PROJECT</div><h2 id="project-name">Loading artifact</h2>
+        <p id="project-scope">Reading source index and provenance.</p>
+        <div class="commit"><span>COMMIT</span><code id="commit">unavailable</code><span id="clean-badge" class="badge">UNKNOWN</span></div>
+      </div>
+      <div class="panel status-card"><div class="eyebrow">LATEST EVIDENCE</div><div id="status-cards" class="status-grid"></div></div>
+    </section>
+    <section class="metrics" id="metrics"></section>
+
+    <section id="lean" class="panel section">
+      <div class="section-head"><div><div class="eyebrow">SOURCE STRUCTURE</div><h2>Lean module browser</h2></div><span class="hint">Source-based dependencies are structural candidates.</span></div>
+      <div class="browser-grid">
+        <div class="browser-list">
+          <label class="field">Search declarations<input id="decl-search" type="search" placeholder="Name, namespace, or file"></label>
+          <div id="decl-results" class="result-list"></div>
+          <label class="field">Module<select id="module-select"></select></label>
+          <div class="graph-wrap"><canvas id="module-graph" aria-label="Interactive module import graph"></canvas></div>
+          <div id="graph-caption" class="hint"></div>
+        </div>
+        <div class="source-pane">
+          <div id="source-title" class="source-title">Choose a declaration or source module</div>
+          <pre id="source-code" tabindex="0">Lean source is loaded from the selected artifact on this machine.</pre>
+        </div>
+      </div>
+    </section>
+
+    <section id="evidence" class="panel section">
+      <div class="section-head"><div><div class="eyebrow">RESEARCH TRACEABILITY</div><h2>Claims and evidence graph</h2></div><span id="graph-status" class="badge">Loading</span></div>
+      <div class="evidence-grid"><div><h3>Formalization claims</h3><div id="claim-list" class="claim-list"></div></div>
+        <div><h3>Artifact supplied criticisms, sources, and resolutions</h3><div id="evidence-graph" class="evidence-graph"></div></div></div>
+    </section>
+
+    <section id="verification" class="panel section">
+      <div class="section-head"><div><div class="eyebrow">REPRODUCIBLE CHECKS</div><h2>Verification and reports</h2></div></div>
+      <div class="verify-controls">
+        <label class="field">Verification mode<select id="verify-mode"><option>metadata</option><option>structural</option><option>file</option><option>module</option><option>axioms</option><option>full</option><option>comparator-preflight</option><option>comparator</option></select></label>
+        <label class="field">Lean file or module<input id="verify-target" placeholder="NavierStokes.ComparatorSolution"></label>
+        <button id="run-verify" class="button primary">Run verification</button>
+      </div>
+      <div id="job-list" class="job-list"></div>
+      <div class="report-grid"><label class="field">Recorded report<select id="report-select"></select></label><pre id="report-view" class="report-view">No report loaded.</pre></div>
+    </section>
+
+    <section id="numerical" class="panel section">
+      <div class="section-head"><div><div class="eyebrow">NUMERICAL EXPERIMENT</div><h2>Navier–Stokes lab</h2></div><span class="badge numeric-badge">NUMERICAL EVIDENCE · NOT A PROOF</span></div>
+      <div class="lab-grid">
+        <form id="sim-form" class="sim-controls">
+          <label class="field">Grid X<input name="nx" type="number" min="8" max="512" value="64"></label>
+          <label class="field">Grid Y<input name="ny" type="number" min="8" max="512" value="64"></label>
+          <label class="field">Time steps<input name="steps" type="number" min="1" max="100000" value="100"></label>
+          <label class="field">Δt<input name="dt" type="number" min="0.000001" step="0.0001" value="0.001"></label>
+          <label class="field">Viscosity<input name="viscosity" type="number" min="0" step="0.001" value="0.01"></label>
+          <label class="field">Forcing<input name="forcing" type="number" step="0.1" value="0"></label>
+          <label class="field">Initial condition<select name="initial"><option>gaussian</option><option>dipole</option><option>shear</option></select></label>
+          <label class="field">Advection<select name="advection"><option>upwind</option><option>central</option></select></label>
+          <label class="field">Time scheme<select name="time_scheme"><option>rk2</option><option>euler</option></select></label>
+          <label class="field">Output interval<input name="output_every" type="number" min="1" value="10"></label>
+          <label class="field">Checkpoint interval<input name="checkpoint_every" type="number" min="0" value="10"></label>
+          <button class="button primary" type="submit">Run experiment</button>
+        </form>
+        <div class="simulation-view">
+          <div class="sim-toolbar"><label class="field">Experiment<select id="sim-select"></select></label>
+            <button id="play-frame" class="button">▶ Play</button><label class="field slider">Frame<input id="frame-slider" type="range" min="0" max="0" value="0"></label>
+            <label class="field slider">Zoom<input id="zoom-slider" type="range" min="1" max="8" value="3"></label></div>
+          <div class="frame-stage"><img id="vorticity-frame" alt="Vorticity field frame"><div id="frame-empty">Run or select an experiment to view its fields.</div></div>
+          <div class="diagnostic-toolbar"><label class="field">Series<select id="metric-select"><option>kinetic_energy</option><option>enstrophy</option><option>max_abs_vorticity</option><option>divergence_rms</option><option>poisson_residual</option></select></label>
+            <label class="field slider">Plot zoom<input id="plot-zoom" type="range" min="1" max="6" value="1"></label></div>
+          <canvas id="diagnostic-plot" aria-label="Simulation diagnostics plot"></canvas>
+          <div id="diagnostic-summary" class="diagnostics"></div>
+        </div>
+      </div>
+      <div class="compare-box"><h3>Compare experiments</h3><div class="compare-controls"><select id="compare-a"></select><span>against</span><select id="compare-b"></select><button id="compare-runs" class="button">Compare</button></div><pre id="simulation-compare">Choose two experiments to compare their final diagnostics.</pre></div>
+    </section>
+
+    <section id="history" class="panel section">
+      <div class="section-head"><div><div class="eyebrow">REPRODUCTION HISTORY</div><h2>Runs and comparisons</h2></div></div>
+      <div class="compare-controls"><label class="field">Earlier report<select id="history-a"></select></label><span>against</span><label class="field">Later report<select id="history-b"></select></label><button id="compare-reports" class="button">Compare reports</button></div>
+      <pre id="report-compare" class="report-view">Run reports appear here as supplied or generated.</pre>
+      <div id="history-table" class="history-table"></div>
+    </section>
+    <footer>Proof Observatory · all services remain on 127.0.0.1 · numerical results are not theorem verification</footer>
+  </main>
+</body>
+</html>

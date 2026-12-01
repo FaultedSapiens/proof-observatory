@@ -4,11 +4,16 @@
 #include "snapshot.hpp"
 #include "verification.hpp"
 #include "simulation.hpp"
+#include "visualizer.hpp"
+#include "process.hpp"
 
 #include <filesystem>
+#include <algorithm>
 #include <iostream>
 #include <stdexcept>
 #include <string>
+#include <vector>
+#include <chrono>
 
 namespace fs = std::filesystem;
 
@@ -20,8 +25,53 @@ void print_usage()
         << "Commands:\n"
         << "  inspect <path>\n"
         << "  index   <path> [output.json]\n"
-        << "  verify  <path> [--mode metadata|structural|file|module|full|comparator-preflight|comparator] [--target NAME] [--report run.json]\n"
-        << "  simulate [output-dir] [--nx N --ny N --dt T --steps N --viscosity V --checkpoint-every N --restart FILE --stop-after N]\n";
+        << "  verify  <path> [--mode metadata|structural|file|module|axioms|full|comparator-preflight|comparator] [--target NAME] [--report run.json]\n"
+        << "  simulate [output-dir] [--nx N --ny N --dt T --steps N --viscosity V --checkpoint-every N --restart FILE --stop-after N]\n"
+        << "  visualize <artifact-path> [--report FILE ...] [--simulation-dir DIR] [--workdir DIR] [--port N] [--no-open]\n"
+        << "  workflow <artifact-path> [--workdir DIR] [--allow-full-lake] [--allow-comparator]\n";
+}
+
+int command_workflow(int argc, char* argv[])
+{
+    if (argc < 3) throw std::invalid_argument("workflow requires an artifact path");
+#ifdef _WIN32
+    const std::string python = "python";
+#else
+    const std::string python = "python3";
+#endif
+#ifdef PROOF_OBSERVATORY_RUNTIME_DIR
+    fs::path script = fs::path(PROOF_OBSERVATORY_RUNTIME_DIR) / "run_workflow.py";
+#else
+    fs::path script = fs::current_path() / "run_workflow.py";
+#endif
+    if (!fs::exists(script))
+    {
+        fs::path executable = fs::absolute(argv[0]);
+        script = executable.parent_path().parent_path() / "share" / "proof-observatory" / "run_workflow.py";
+    }
+    if (!fs::exists(script)) throw std::runtime_error("Workflow runner is not installed: " + script.string());
+    std::vector<std::string> arguments{script.string(), "--application", fs::absolute(argv[0]).string(),
+                                       "--artifact", fs::absolute(argv[2]).string()};
+    for (int i = 3; i < argc; ++i)
+    {
+        const std::string option = argv[i];
+        if (option == "--workdir")
+        {
+            if (++i >= argc) throw std::invalid_argument("missing value for --workdir");
+            arguments.push_back("--workdir"); arguments.push_back(argv[i]);
+        }
+        else if (option == "--allow-full-lake" || option == "--allow-comparator") arguments.push_back(option);
+        else throw std::invalid_argument("unknown workflow option: " + option);
+    }
+    if (std::find(arguments.begin(), arguments.end(), "--workdir") == arguments.end())
+    {
+        arguments.push_back("--workdir");
+        arguments.push_back((fs::current_path() / ".proof-observatory" / "workflows").string());
+    }
+    const auto result = run_program(python, arguments, fs::current_path().string());
+    std::cout << result.output;
+    std::cerr << result.error_output;
+    return result.interrupted ? 130 : result.exit_code;
 }
 
 int command_simulate(int argc, char* argv[])
@@ -339,6 +389,44 @@ int main(
             argv[1];
 
         if (command == "simulate") return command_simulate(argc, argv);
+        if (command == "workflow") return command_workflow(argc, argv);
+
+        if (command == "visualize")
+        {
+            if (argc < 3) throw std::invalid_argument("visualize requires an artifact path");
+            const fs::path root = argv[2];
+            std::vector<fs::path> reports;
+            fs::path simulation_dir;
+            fs::path workdir = fs::current_path() / ".proof-observatory";
+            unsigned short port = 8765;
+            bool open_browser = true;
+            for (int i = 3; i < argc; ++i)
+            {
+                const std::string option = argv[i];
+                if (option == "--no-open") { open_browser = false; continue; }
+                if (option == "--report" || option == "--simulation-dir" || option == "--workdir" || option == "--port")
+                {
+                    if (++i >= argc) throw std::invalid_argument("missing value for " + option);
+                    if (option == "--report") reports.emplace_back(argv[i]);
+                    else if (option == "--simulation-dir") simulation_dir = argv[i];
+                    else if (option == "--workdir") workdir = argv[i];
+                    else
+                    {
+                        const auto parsed = std::stoul(argv[i]);
+                        if (parsed < 1024 || parsed > 65535) throw std::invalid_argument("port must be in [1024,65535]");
+                        port = static_cast<unsigned short>(parsed);
+                    }
+                }
+                else throw std::invalid_argument("unknown visualize option: " + option);
+            }
+            for (const auto& name : {"run.json", "target-build.json"})
+            {
+                const fs::path candidate = root / name;
+                if (fs::exists(candidate) && std::find(reports.begin(), reports.end(), candidate) == reports.end())
+                    reports.push_back(candidate);
+            }
+            return run_visualizer(root, reports, simulation_dir, workdir, argv[0], port, open_browser);
+        }
 
         if (argc < 3)
         {

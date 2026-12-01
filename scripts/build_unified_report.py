@@ -34,6 +34,12 @@ def digest(path):
 def status_from_verifier(log, exit_code, standalone_root, expected_hashes=CERT_HASHES):
     if exit_code is None or exit_code < 0:
         return "NOT_RUN"
+    if exit_code == 124:
+        return "TIMEOUT"
+    if exit_code in (130, 137, 143) or exit_code >= 128:
+        return "INTERRUPTED"
+    if exit_code == 127:
+        return "UNAVAILABLE"
     if exit_code != 0:
         return "FAIL"
     manifest = read_json(Path(standalone_root) / "manifest.json")
@@ -67,11 +73,13 @@ def main():
     ap.add_argument("--provenance-report")
     ap.add_argument("--structural-report")
     ap.add_argument("--numerical-report")
+    ap.add_argument("--euler-numerical-report")
     ap.add_argument("--restart-report")
     ap.add_argument("--numerical-diagnostics")
     ap.add_argument("--restart-diagnostics")
     ap.add_argument("--cpp-report")
-    ap.add_argument("--targeted-lean-report")
+    ap.add_argument("--targeted-lean-report", dest="targeted_lean_reports", action="append")
+    ap.add_argument("--axioms-report", dest="axiom_reports", action="append")
     ap.add_argument("--lake-report")
     ap.add_argument("--comparator-report")
     ap.add_argument("--comparator-preflight-report")
@@ -90,7 +98,7 @@ def main():
         if status is None and data.get("schema", "").startswith("proof-observatory.simulation."):
             status = "PASS" if data.get("complete") is True else "PARTIAL"
         return {"status": status or "UNKNOWN", "report": path,
-                "observed_at_utc": data.get("started_at_utc"), "evidence": data}
+                "observed_at_utc": data.get("started_at_utc", data.get("observed_at_utc")), "evidence": data}
     log = ""
     if args.standalone_log and Path(args.standalone_log).is_file():
         raw_log = Path(args.standalone_log).read_bytes()
@@ -124,6 +132,8 @@ def main():
     observed_artifact_commit = args.artifact_commit or (structural_data or {}).get("artifact", {}).get("git_commit")
     lake = stage(args.lake_report)
     comparator = stage(args.comparator_report)
+    targeted = [stage(path) for path in (args.targeted_lean_reports or [])]
+    axiom_audits = [stage(path) for path in (args.axiom_reports or [])]
     if lake["status"] == "NOT_RUN": lake["status"] = "NOT_RUN_RESOURCE_LIMIT"
     if comparator["status"] == "NOT_RUN": comparator["status"] = "NOT_RUN_RESOURCE_LIMIT"
     result = {
@@ -154,17 +164,19 @@ def main():
                              "NavierStokes.Comparator.navier_stokes_breakdown_periodic"]},
             "euler_standalone_certificates": {"status": "NOT_AVAILABLE_IN_PINNED_STANDALONE_BUNDLE",
                 "evidence_class": "standalone_kernel_certificate_verification"},
-            "targeted_lean": stage(args.targeted_lean_report),
+            "targeted_lean": targeted if targeted else {"status": "NOT_RUN"},
+            "theorem_axiom_audit": axiom_audits if axiom_audits else {"status": "NOT_RUN"},
             "full_lake": lake,
             "comparator_preflight": stage(args.comparator_preflight_report),
             "comparator": comparator,
         },
         "numerical": numerical,
+        "numerical_inviscid_euler_2d": stage(args.euler_numerical_report),
         "numerical_restart": restart if args.restart_report else {"status": "NOT_RUN"},
         "cpp_build_and_tests": stage(args.cpp_report),
         "interpretation": "Standalone Navier-Stokes kernel replay is not full Lake or Comparator evidence. Numerical and structural evidence do not establish theorem validity.",
-        "resource_policy": {"current_full_lake": "NOT_RUN_RESOURCE_LIMIT", "current_comparator": "NOT_RUN_RESOURCE_LIMIT",
-                            "reason": "The documented clean full reproduction peaks above the standard runner memory and disk limits. Supplied stage reports remain observations of their recorded runs."},
+        "resource_policy": {"full_lake_status": lake["status"], "comparator_status": comparator["status"],
+                            "reason": "The resource-bounded workflow leaves full Lake and Comparator opt-in; their reports state explicitly when not run."},
     }
     Path(args.output).parent.mkdir(parents=True, exist_ok=True)
     Path(args.output).write_text(json.dumps(result, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")

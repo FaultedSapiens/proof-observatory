@@ -4,7 +4,11 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <cmath>
+#include <limits>
+#include <sstream>
 #include <string>
+#include <vector>
 
 int main()
 {
@@ -12,9 +16,11 @@ int main()
     const fs::path output = fs::temp_directory_path() / "proof_observatory_simulation_test";
     const fs::path repeat = fs::temp_directory_path() / "proof_observatory_simulation_repeat_test";
     const fs::path split = fs::temp_directory_path() / "proof_observatory_simulation_split_test";
+    const fs::path validation = fs::temp_directory_path() / "proof_observatory_simulation_validation_test";
     fs::remove_all(output);
     fs::remove_all(repeat);
     fs::remove_all(split);
+    fs::remove_all(validation);
     SimulationConfig config;
     config.nx = 16;
     config.ny = 16;
@@ -86,8 +92,81 @@ int main()
         return 9;
     }
 
+    SimulationConfig shear = config;
+    shear.initial_condition = "shear";
+    shear.steps = 8;
+    shear.output_every = 1;
+    shear.checkpoint_every = 0;
+    shear.dt = 0.0002;
+    if (run_simulation(shear, validation) != 0) return 10;
+    std::ifstream diagnostics(validation / "diagnostics.csv");
+    std::string row;
+    std::getline(diagnostics, row); // header
+    double previous_energy = std::numeric_limits<double>::infinity();
+    double previous_enstrophy = std::numeric_limits<double>::infinity();
+    std::size_t rows = 0;
+    while (std::getline(diagnostics, row))
+    {
+        std::istringstream fields(row);
+        std::string cell;
+        std::vector<double> values;
+        while (std::getline(fields, cell, ',')) values.push_back(std::stod(cell));
+        if (values.size() != 10 || !std::isfinite(values[2]) || !std::isfinite(values[3]) ||
+            !std::isfinite(values[4]) || !std::isfinite(values[5]) || !std::isfinite(values[9]))
+        {
+            std::cerr << "diagnostics contain missing/non-finite numerical evidence\n";
+            return 11;
+        }
+        if (values[3] > previous_energy + 1e-10 || values[4] > previous_enstrophy + 1e-10)
+        {
+            std::cerr << "unforced viscous shear flow gained energy or enstrophy\n";
+            return 12;
+        }
+        if (values[5] > 1e-9 || values[9] > 1e-8 || values[8] > 1.0)
+        {
+            std::cerr << "solver diagnostics exceeded divergence/residual/CFL validation bounds\n";
+            return 13;
+        }
+        previous_energy = values[3];
+        previous_enstrophy = values[4];
+        ++rows;
+    }
+    if (rows != shear.steps + 1) return 14;
+
+    bool rejected_invalid_config = false;
+    try
+    {
+        SimulationConfig invalid = config;
+        invalid.dt = std::numeric_limits<double>::quiet_NaN();
+        run_simulation(invalid, validation);
+    }
+    catch (const std::invalid_argument&) { rejected_invalid_config = true; }
+    if (!rejected_invalid_config)
+    {
+        std::cerr << "solver accepted a non-finite time step\n";
+        return 15;
+    }
+
+    const fs::path malformed_checkpoint = validation / "malformed-checkpoint.json";
+    { std::ofstream bad(malformed_checkpoint); bad << "not a checkpoint"; }
+    bool rejected_malformed_checkpoint = false;
+    try
+    {
+        SimulationConfig invalid = config;
+        invalid.restart_from = malformed_checkpoint;
+        run_simulation(invalid, validation);
+    }
+    catch (const std::exception&) { rejected_malformed_checkpoint = true; }
+    if (!rejected_malformed_checkpoint)
+    {
+        std::cerr << "solver accepted a malformed checkpoint\n";
+        return 16;
+    }
+
+    diagnostics.close();
     fs::remove_all(output);
     fs::remove_all(repeat);
     fs::remove_all(split);
+    fs::remove_all(validation);
     return 0;
 }

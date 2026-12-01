@@ -22,6 +22,8 @@ proof-observatory inspect <artifact-path>
 proof-observatory index <artifact-path> [snapshot.json]
 proof-observatory verify <artifact-path> [--mode MODE] [--target TARGET] [--report run.json]
 proof-observatory simulate [output-dir] [simulation options]
+proof-observatory visualize <artifact-path> [workbench options]
+proof-observatory workflow <artifact-path> [workflow options]
 ```
 
 `verify` defaults to `structural`; full project builds are opt-in.
@@ -32,6 +34,7 @@ proof-observatory simulate [output-dir] [simulation options]
 | `structural` | Indexes source files, declarations, imports, alignment metadata, and lexical tokens | Heuristic structural evidence; no Lean compilation |
 | `file` | Runs `lake env lean <file>` | Lean acceptance for the requested source file and its imports |
 | `module` | Maps a dotted Lean module name to its source file, then runs `lake env lean <file>` | Lean acceptance for the requested module source and its imports |
+| `axioms` | Imports theorem modules and runs `#print axioms` for every `formalization.yaml` main result | Lean's kernel-reported axioms for those declarations |
 | `full` | Runs `lake build` | Full Lake build evidence |
 | `comparator` | Runs `lake exe comparator <config>` for each JSON file in `ComparatorChallenges/` | Independent Comparator verification results |
 
@@ -41,6 +44,7 @@ Examples:
 proof-observatory verify <artifact> --mode metadata --report metadata.json
 proof-observatory verify <artifact> --mode structural --report structure.json
 proof-observatory verify <artifact> --mode module --target NavierStokes.ComparatorSolution
+proof-observatory verify <artifact> --mode axioms --report axioms.json
 proof-observatory verify <artifact> --mode file --target NavierStokes/ComparatorSolution.lean
 proof-observatory verify <artifact> --mode full --report full-build.json
 proof-observatory verify <artifact> --mode comparator-preflight --report comparator-preflight.json
@@ -127,6 +131,40 @@ in vorticity–streamfunction form. It writes `run.json`, `diagnostics.csv`, VTK
 fields, and SVG vorticity frames. These are numerical experiments, not proofs;
 large vorticity or numerical instability does not establish mathematical
 singularity or blow-up.
+
+## Offline visual workbench
+
+Build/install the application together with its `web/` assets and
+`visualize_server.py`, then run:
+
+```powershell
+proof-observatory visualize <artifact-path> --report run.json --workdir .proof-observatory
+```
+
+The workbench binds only to `127.0.0.1` and uses Python's standard library; it
+does not call external services. It displays the structural Lean index, source,
+claim and evidence graph supplied by the artifact, provenance and verification
+reports, run history, and numerical output. Verification and simulation
+controls launch the actual C++ CLI and retain command logs and reports under the
+work directory. A missing evidence manifest is displayed as missing rather than
+having graph edges inferred. Use `--no-open` to suppress opening the browser and
+`--port N` to select a local port. See [docs/workbench.md](docs/workbench.md) for
+the data model and workflow.
+
+## End-to-end evidence workflow
+
+`proof-observatory workflow <artifact-path>` creates a timestamped run directory
+under `.proof-observatory/workflows`. It executes metadata and structural
+inspection, targeted checks for metadata-listed claims, theorem axiom auditing,
+Comparator environment preflight, deterministic viscous Navier–Stokes and
+inviscid 2D Euler experiments, a Navier–Stokes checkpoint/restart comparison,
+then assembles a unified versioned report. These numerical experiments are
+separate evidence and do not verify either 3D theorem.
+Every stage continues after another stage fails and retains its report, output
+log, and exit code. Full Lake and Comparator execution are opt-in with
+`--allow-full-lake` and `--allow-comparator` because they can consume substantial
+resources; without opt-in, the report records them as `NOT_RUN_RESOURCE_LIMIT`
+with an explanation.
 
 ## Resource-bounded evidence workflow
 

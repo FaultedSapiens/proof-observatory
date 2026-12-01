@@ -22,6 +22,7 @@ add_executable(proof-observatory
     src/snapshot.cpp
     src/verification.cpp
     src/simulation.cpp
+    src/visualizer.cpp
 )
 
 target_include_directories(proof-observatory
@@ -33,6 +34,28 @@ target_link_libraries(proof-observatory
     PRIVATE
         yaml-cpp::yaml-cpp
 )
+if(MSVC)
+    # The app is compiled in parallel and all translation units write one PDB.
+    target_compile_options(proof-observatory PRIVATE /FS)
+endif()
+
+file(COPY ${CMAKE_CURRENT_SOURCE_DIR}/web DESTINATION ${CMAKE_CURRENT_BINARY_DIR})
+configure_file(scripts/visualize_server.py ${CMAKE_CURRENT_BINARY_DIR}/visualize_server.py COPYONLY)
+configure_file(scripts/run_workflow.py ${CMAKE_CURRENT_BINARY_DIR}/run_workflow.py COPYONLY)
+add_custom_command(TARGET proof-observatory POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_directory ${CMAKE_CURRENT_SOURCE_DIR}/web ${CMAKE_CURRENT_BINARY_DIR}/web
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different ${CMAKE_CURRENT_SOURCE_DIR}/scripts/visualize_server.py ${CMAKE_CURRENT_BINARY_DIR}/visualize_server.py
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different ${CMAKE_CURRENT_SOURCE_DIR}/scripts/run_workflow.py ${CMAKE_CURRENT_BINARY_DIR}/run_workflow.py
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different ${CMAKE_CURRENT_SOURCE_DIR}/scripts/build_unified_report.py ${CMAKE_CURRENT_BINARY_DIR}/build_unified_report.py
+    VERBATIM
+)
+target_compile_definitions(proof-observatory PRIVATE
+    PROOF_OBSERVATORY_RUNTIME_DIR="${CMAKE_CURRENT_BINARY_DIR}"
+)
+install(TARGETS proof-observatory RUNTIME DESTINATION bin)
+install(DIRECTORY web DESTINATION share/proof-observatory)
+install(FILES scripts/visualize_server.py DESTINATION share/proof-observatory)
+install(FILES scripts/run_workflow.py scripts/build_unified_report.py DESTINATION share/proof-observatory)
 
 enable_testing()
 
@@ -69,9 +92,11 @@ set_target_properties(process_runner_test PROPERTIES
     COMPILE_PDB_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/process-runner-pdb"
 )
 file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/process-runner-pdb")
-target_compile_options(process_runner_test PRIVATE
-    "$<$<CONFIG:Debug>:/Fd${CMAKE_CURRENT_BINARY_DIR}/process-runner-pdb/process_runner_test.pdb>"
-)
+if(MSVC)
+    target_compile_options(process_runner_test PRIVATE
+        "$<$<CONFIG:Debug>:/Fd${CMAKE_CURRENT_BINARY_DIR}/process-runner-pdb/process_runner_test.pdb>"
+    )
+endif()
 
 target_include_directories(process_runner_test
     PRIVATE

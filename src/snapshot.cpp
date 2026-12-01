@@ -94,7 +94,8 @@ void write_snapshot_json(
     const std::filesystem::path& output,
     const ArtifactInfo& artifact,
     const Formalization& formalization,
-    const LeanIndex& index)
+    const LeanIndex& index,
+    const EvidenceGraph* evidence_graph)
 {
     std::ofstream out(
         output
@@ -185,6 +186,34 @@ void write_snapshot_json(
             << "    }" << (i + 1 < formalization.alignments.size() ? ",\n" : "\n");
     }
     out << "  ],\n";
+
+    out << "  \"evidence_graph\": {\"status\": "
+        << quote(evidence_graph ? "loaded" : "NOT_PROVIDED") << ", \"schema\": "
+        << quote(evidence_graph ? evidence_graph->schema : "") << ", \"nodes\": [";
+    if (evidence_graph)
+    {
+        for (std::size_t i = 0; i < evidence_graph->nodes.size(); ++i)
+        {
+            const auto& node = evidence_graph->nodes[i];
+            if (i) out << ',';
+            out << "{\"id\":" << quote(node.id) << ",\"kind\":" << quote(node.kind)
+                << ",\"title\":" << quote(node.title) << ",\"description\":" << quote(node.description)
+                << ",\"uri\":" << quote(node.uri) << ",\"declaration\":" << quote(node.declaration)
+                << ",\"status\":" << quote(node.status) << '}';
+        }
+    }
+    out << "], \"edges\": [";
+    if (evidence_graph)
+    {
+        for (std::size_t i = 0; i < evidence_graph->edges.size(); ++i)
+        {
+            const auto& edge = evidence_graph->edges[i];
+            if (i) out << ',';
+            out << "{\"from\":" << quote(edge.from) << ",\"relation\":" << quote(edge.relation)
+                << ",\"to\":" << quote(edge.to) << '}';
+        }
+    }
+    out << "]},\n";
 
     out
         << "  \"statistics\": {\n"
